@@ -2,7 +2,7 @@
 $ErrorActionPreference = 'SilentlyContinue'
 
 $taskName = "WinStorageGuard_AutoClean"
-$scriptPath = "D:\DEV\ACTIVE\win-storage-guard\scripts\quick_clean.ps1"
+$scriptPath = Join-Path $PSScriptRoot "quick_clean.ps1"
 $action = "powershell.exe -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$scriptPath`""
 
 Write-Host "==================================================" -ForegroundColor Cyan

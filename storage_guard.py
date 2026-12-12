@@ -1,5 +1,6 @@
 """WinStorageGuard CLI Application with Performance Optimizer."""
 import argparse
+import os
 import sys
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -9,8 +10,14 @@ if hasattr(sys.stdout, "reconfigure"):
     except Exception:
         pass
 
-from engine.analyzer import get_drive_usage, scan_user_bloat
-from engine.cleaner import clean_paths
+from engine.analyzer import (
+    get_drive_usage,
+    scan_cache_targets,
+    scan_report_only,
+    top_children,
+)
+from engine.cleaner import clean_paths, empty_recycle_bin
+from engine.extensions import editor_roots, find_stale, prune_stale
 from engine.optimizer import (
     check_system_integrity,
     flush_memory_working_sets,
@@ -23,7 +30,9 @@ from engine.scheduler import (
     install_scheduled_task,
     uninstall_scheduled_task,
 )
+from engine.report import advice, memory_pressure, pagefile_info, top_memory_apps
 from engine.windows_update import reset_windows_update_cache
+from engine.kondo_runner import launch_kondo_ui, launch_kondo_cli
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -41,7 +50,42 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--clean",
         action="store_true",
-        help="Execute safe developer and app cache cleanup.",
+        help="Delete safe caches only (never user data). Asks for confirmation unless --yes.",
+    )
+    parser.add_argument(
+        "--report",
+        action="store_true",
+        help="Explain where space goes: biggest folders, pagefile, memory pressure.",
+    )
+    parser.add_argument(
+        "--extensions",
+        action="store_true",
+        help="List stale editor-extension versions left by updates (add --apply to delete).",
+    )
+    parser.add_argument(
+        "--apply",
+        action="store_true",
+        help="With --extensions: actually delete the stale versions.",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="With --clean: show what would be deleted without deleting.",
+    )
+    parser.add_argument(
+        "--yes",
+        action="store_true",
+        help="Do not ask for confirmation (used by the scheduled task).",
+    )
+    parser.add_argument(
+        "--include-rebuildable",
+        action="store_true",
+        help="Also clean caches that are slow to rebuild (Gradle, pub, Playwright, service workers).",
+    )
+    parser.add_argument(
+        "--include-antigravity",
+        action="store_true",
+        help="With --extensions: also prune Antigravity / Antigravity IDE extension folders.",
     )
     parser.add_argument(
         "--reset-wu",
@@ -88,6 +132,22 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Verify Windows system file integrity via SFC.",
     )
+    parser.add_argument(
+        "--kondo-ui",
+        action="store_true",
+        help="Launch the Kondo GUI to clean project artifacts visually.",
+    )
+    parser.add_argument(
+        "--kondo",
+        action="store_true",
+        help="Run Kondo interactive terminal cleaner for project artifacts.",
+    )
+    parser.add_argument(
+        "--target-dir",
+        type=str,
+        default="",
+        help="Target directory for Kondo (default: D:\\DEV or active workspace).",
+    )
     return parser
 
 
@@ -107,6 +167,108 @@ def handle_startup_scan() -> None:
         loc = item["location"][:22]
         name = item["name"][:25]
         print(f"    [{loc:<22}] {name:<25} : {cmd_display}")
+
+
+def _fmt(nbytes: float) -> str:
+    gb = nbytes / 1024 ** 3
+    return f"{gb:.2f} GB" if gb >= 1 else f"{nbytes / 1024 ** 2:.0f} MB"
+
+
+def handle_analyze(args) -> None:
+    """Read-only: cache candidates we may clean, plus user data we only report."""
+    print("\n[+] Cleanable caches (safe to delete):")
+    rows = scan_cache_targets(include_rebuildable=args.include_rebuildable)
+    if not rows:
+        print("    Nothing above 1 MB.")
+    for target, size_mb in rows[:20]:
+        tag = "" if target.risk == "safe" else "  [slow to rebuild]"
+        print(f"    - {target.label:<32} {size_mb:>9.1f} MB{tag}")
+    print(f"    Total: {sum(s for _, s in rows) / 1024:.2f} GB")
+
+    print("\n[+] User data and tools (reported only, never deleted):")
+    for path, label, size_mb in scan_report_only()[:12]:
+        print(f"    - {label:<34} {size_mb / 1024:>7.2f} GB  {path}")
+
+
+def handle_clean(args, before) -> None:
+    """Deletes safe caches only; confirms first and supports a dry run."""
+    rows = scan_cache_targets(include_rebuildable=args.include_rebuildable)
+    if not rows:
+        print("\n[+] No caches above 1 MB. Nothing to clean.")
+        return
+
+    print("\n[+] Will clean the contents of:")
+    for target, size_mb in rows:
+        print(f"    - {target.label:<32} {size_mb:>9.1f} MB")
+    print(f"    Total: {sum(s for _, s in rows) / 1024:.2f} GB")
+
+    if args.dry_run:
+        print("\n[dry run] Nothing deleted.")
+        return
+    if not args.yes and input("\nProceed? [y/N] ").strip().lower() not in ("y", "yes"):
+        print("Cancelled.")
+        return
+
+    result = clean_paths([t.path for t, _ in rows])
+    empty_recycle_bin("C")
+    print(f"\n    Removed {result.items} items ({_fmt(result.freed_bytes)}).")
+    if result.skipped:
+        print(f"    {len(result.skipped)} items left in place (in use or protected).")
+
+    after = get_drive_usage("C:")
+    print(
+        f"\n[+] Cleanup Complete! Free space on C: {after['free_gb']} GB "
+        f"(was {before['free_gb']} GB)"
+    )
+
+
+def handle_extensions(args) -> None:
+    """Lists (or with --apply deletes) old extension versions left by auto-updates."""
+    total = 0
+    roots = editor_roots(include_antigravity=args.include_antigravity)
+    for editor, root in roots.items():
+        stale = find_stale(root)
+        if not stale:
+            continue
+        size = sum(s.size_bytes for s in stale)
+        total += size
+        print(f"\n[+] {editor}: {len(stale)} stale versions ({_fmt(size)})")
+        for s in stale[:10]:
+            print(f"    - {s.extension_id} {s.version} (newest {s.newest})  {_fmt(s.size_bytes)}")
+    if total == 0:
+        print("\n[+] No stale extension versions found.")
+        return
+    if not args.apply:
+        print(f"\nTotal reclaimable: {_fmt(total)}. Re-run with --apply to delete. "
+              "Antigravity is skipped unless you add --include-antigravity.")
+        return
+
+    freed = 0
+    for root in roots.values():
+        freed += prune_stale(root, dry_run=False).freed_bytes
+    print(f"\n[+] Removed stale versions: {_fmt(freed)}. Restart the editors to refresh.")
+
+
+def handle_report(c_usage) -> None:
+    """Where the space went, and why it keeps coming back."""
+    print("\n[+] Biggest folders on C: (cloud/phone mounts are marked, they use no space)")
+    for root in ("C:\\", os.environ.get("USERPROFILE", "C:\\Users")):
+        print(f"\n  {root}")
+        for path, gb, virtual in top_children(root, 8):
+            note = "  <- virtual, not on this disk" if virtual else ""
+            print(f"    {gb:>7.2f} GB  {path}{note}")
+
+    page = pagefile_info("C")
+    mem = memory_pressure()
+    print("\n[+] Memory and pagefile")
+    print(f"    RAM {mem['ram_total_gb']} GB, free {mem['ram_free_gb']} GB, commit {mem['commit_pct']:.0f}%")
+    print(f"    Pagefile on C: {page['size_gb']} GB (auto-managed: {page['auto_managed']})")
+    print("    Top memory users:")
+    for name, count, mb in top_memory_apps(6):
+        print(f"      {mb:>6} MB  x{count:<3} {name}")
+
+    for tip in advice(c_usage["free_gb"], page["size_gb"], page["auto_managed"], mem["commit_pct"]):
+        print(f"\n  ! {tip}")
 
 
 def main():
@@ -173,6 +335,12 @@ def main():
         print(f"    Result: {msg}")
         return
 
+    if args.kondo_ui:
+        sys.exit(launch_kondo_ui(args.target_dir or None))
+
+    if args.kondo:
+        sys.exit(launch_kondo_cli(args.target_dir or None))
+
     if args.optimize:
         print("\n[!] Running Full System Optimization Pipeline...")
         print("\n1. SSD TRIM & Drive Optimization:")
@@ -191,37 +359,20 @@ def main():
         print("\n[+] System Optimization Completed.")
         return
 
-    # Storage Analysis & Safe Cleanup Handling
-    bloat_items = None
-    if args.analyze or not args.clean:
-        print("\n[+] Scanning known bloat and developer cache locations...")
-        bloat_items = scan_user_bloat()
-        if not bloat_items:
-            print("    No heavy caches found (> 1 MB).")
-        else:
-            print(f"    Found {len(bloat_items)} candidate locations:")
-            total_mb = sum(item[1] for item in bloat_items)
-            for path, size_mb in bloat_items[:15]:
-                print(f"    - {path[:65]:<65} : {size_mb:>8.2f} MB")
-            total_gb = total_mb / 1024
-            print(f"\n    Total Cache: {total_mb:.2f} MB ({total_gb:.2f} GB)")
+    if args.report:
+        handle_report(c_usage)
+        return
+
+    if args.extensions:
+        handle_extensions(args)
+        return
 
     if args.clean:
-        print("\n[!] Starting Safe Automated Cleanup...")
-        if bloat_items is None:
-            bloat_items = scan_user_bloat()
-        paths_to_clean = [item[0] for item in bloat_items]
-        count, errors = clean_paths(paths_to_clean)
-        print(f"    Cleaned {count} items.")
-        if errors:
-            print(f"    Encountered {len(errors)} non-critical notices.")
+        handle_clean(args, c_usage)
+        return
 
-        new_c = get_drive_usage("C:")
-        freed = round(new_c["free_gb"] - c_usage["free_gb"], 2)
-        print(
-            f"\n[+] Cleanup Complete! New Free Space on C: "
-            f"{new_c['free_gb']} GB (Freed ~{freed} GB)"
-        )
+    # Default / --analyze: read-only overview.
+    handle_analyze(args)
 
 
 if __name__ == "__main__":

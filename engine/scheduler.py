@@ -1,12 +1,14 @@
 """Windows Task Scheduler Automation Module."""
 import subprocess
+from pathlib import Path
 from typing import Tuple, Dict
 
 TASK_NAME = "WinStorageGuard_AutoClean"
+SCRIPT_PATH = Path(__file__).resolve().parent.parent / "scripts" / "quick_clean.ps1"
 
 def install_scheduled_task(frequency: str = "WEEKLY", day: str = "SUN", time: str = "03:00") -> Tuple[bool, str]:
     """Registers a silent Windows Scheduled Task that runs quick_clean.ps1 in the background."""
-    script_path = r"D:\DEV\ACTIVE\win-storage-guard\scripts\quick_clean.ps1"
+    script_path = str(SCRIPT_PATH)
     
     ps_cmd = f"powershell.exe -ExecutionPolicy Bypass -WindowStyle Hidden -File \\\"{script_path}\\\""
     

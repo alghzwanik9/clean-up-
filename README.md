@@ -20,6 +20,10 @@
 - **رصد برامج بدء التشغيل (Startup Impact Analyzer):** فحص سجل النظام (Registry) ومجلدات الإقلاع لاكتشاف البرامج التي تبطئ تشغيل الويندوز.
 - **فحص وإصلاح ملفات النظام (System Health Check & SFC):** فحص سلامة ملفات ويندوز الأساسية ومخزن المكونات وإصلاح التالف منها تلقائياً.
 
+### 3. تنظيف مشاريع البرمجة عبر واجهة Kondo (Dev-Projects Cleaner):
+- **الواجهة الرسومية (Kondo GUI Desktop):** فحص مرئي لكافة مشاريعك على مسارات العمل (`D:\DEV`) وحذف مجلدات `node_modules` و `target` و `.venv` و `build` بنقرة زر.
+- **التنظيف التفاعلي السريع (Kondo Interactive CLI):** تصفح مشاريعك في الطرفية والتنقل بينها وحذف مخلفات البناء بضغطة زر واحدة.
+
 ---
 
 ## 📁 هيكلية المشروع
@@ -80,6 +84,12 @@ python storage_guard.py --trim
 
 # فحص حالة الأتمتة المجدولة
 python storage_guard.py --schedule-status
+
+# تشغيل واجهة Kondo الرسومية لمشاريع العمل
+python storage_guard.py --kondo-ui
+
+# تشغيل منظف Kondo التفاعلي في الطرفية
+python storage_guard.py --kondo
 ```
 
 ### 3. عبر PowerShell مباشرة:
