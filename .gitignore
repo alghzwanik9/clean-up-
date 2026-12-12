@@ -30,3 +30,6 @@ logs/
 *.sw?
 Thumbs.db
 [Dd]esktop.ini
+
+# Local session handoff
+handoff.md
